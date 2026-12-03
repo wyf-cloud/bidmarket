@@ -42,7 +42,7 @@ export async function renderReviewMailSettings(panel) {
   }
   panel.innerHTML = `
     <h2>审核通知邮件</h2>
-    <p class="sub">有任务或岗位进入待审核时，向已验证邮箱的管理员发送通知。同一批待审事项合并发送。</p>
+    <p class="sub">有任务或岗位进入待审核时，通知已验证邮箱的管理员；任务收到新报价时，通知已验证邮箱的发布者。两类通知共用此发件邮箱。</p>
     <form id="review-mail-form">
       <p><span class="badge" id="review-mail-status">${status.configured ? '已启用' : '未启用'}</span>　试发收件邮箱：${esc(status.recipient)}</p>
       <div class="row">

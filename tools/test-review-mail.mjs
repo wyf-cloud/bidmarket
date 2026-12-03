@@ -24,7 +24,7 @@ function setup(patch = {}) {
       }
       if (name === 'review_mail_settings') return Response.json(mock.settings);
       if (name === 'review_mail_reserve_setup') return Response.json(mock.slot);
-      if (name === 'review_mail_claim') return Response.json({ token: 'lease', batches: [
+      if (name === 'review_mail_claim') return Response.json({ token: 'lease', batches: mock.batches ?? [
         { email: 'admin@example.com', jobs: 2, tasks: 1, recipient: 'a1', first_event: '10' },
         { email: 'failed@example.com', jobs: 0, tasks: 1, recipient: 'a2', first_event: '11' },
       ] });
@@ -42,6 +42,24 @@ test('review messages contain only counts and correct links', () => {
   assert.match(reviewMessage(site, { jobs: 2, tasks: 0 }).text, /待审核岗位：2 条/);
   assert.equal(reviewMessage(site, { jobs: 2, tasks: 0 }).text.includes('?tab=pending\n'), false);
   assert.match(reviewMessage(site, { jobs: 2, tasks: 1 }).text, /#\/admin\?tab=pending-jobs/);
+});
+test('publisher email links to the correct task and contains no bidder data or admin links', async () => {
+  const task = '00000000-0000-4000-a000-000000000042';
+  const { invoke, calls, mails } = setup({ batches: [{ recipient: 'publisher', email: 'owner@example.com',
+    jobs: 0, tasks: 0, first_event: '12', bid_tasks: [{ id: task, quotes: 2, plan: 'private quote details' },
+      { id: '//untrusted.example', quotes: 1 }, null] }] });
+  const res = await invoke({ method: 'POST', dispatch: sign() });
+  assert.deepEqual(await res.json(), { configured: true, sent: 1, retried: 0 });
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0][1], 'owner@example.com');
+  assert.equal(mails[0][2].subject, '【公益标书】您发布的任务收到了新报价');
+  assert.ok(mails[0][2].text.includes(`${site}#/task/${task}`));
+  assert.match(mails[0][2].text, /新报价：2 条/);
+  assert.doesNotMatch(mails[0][2].text, /private|untrusted|#\/admin/);
+  assert.deepEqual(calls.at(-1).body, { p_token: 'lease', p_recipient: 'publisher', p_sent: true });
+  const mixed = reviewMessage(site, { tasks: 1, jobs: 0, bid_tasks: [{ id: task, quotes: 1 }] });
+  assert.match(mixed.text, /#\/admin\?tab=pending/);
+  assert.ok(mixed.text.includes(`${site}#/task/${task}`));
 });
 test('anonymous, expired, unconfirmed, non-admin and untrusted origin are denied', async () => {
   assert.equal((await setup().invoke({ user: false })).status, 401);

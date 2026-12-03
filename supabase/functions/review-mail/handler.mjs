@@ -19,10 +19,22 @@ function verifyDispatch(headers, key) {
 }
 
 export function reviewMessage(site, batch) {
-  const lines = ['有新的提交正在等待审核。'];
+  const hasReview = batch.tasks > 0 || batch.jobs > 0;
+  const bidTasks = Array.isArray(batch.bid_tasks) ? batch.bid_tasks.filter(item =>
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(item?.id) &&
+    Number.isInteger(item.quotes) && item.quotes > 0) : [];
+  const lines = [];
+  if (hasReview) lines.push('有新的提交正在等待审核。');
   if (batch.tasks > 0) lines.push(`待审核任务：${batch.tasks} 条\n${site}#/admin?tab=pending`);
   if (batch.jobs > 0) lines.push(`待审核岗位：${batch.jobs} 条\n${site}#/admin?tab=pending-jobs`);
-  return { subject: '【公益标书】有新的待审核提交', text: lines.join('\n\n') };
+  if (bidTasks.length) {
+    lines.push('您发布的任务收到了新报价。请登录网站查看报价并选择接单人。');
+    for (const task of bidTasks) lines.push(`新报价：${task.quotes} 条\n${site}#/task/${task.id}`);
+  }
+  const subject = bidTasks.length
+    ? (hasReview ? '有新的报价和待审核提交' : '您发布的任务收到了新报价')
+    : '有新的待审核提交';
+  return { subject: `【公益标书】${subject}`, text: lines.join('\n\n') };
 }
 
 export function createReviewMailHandler(env, { sendMail, request = fetch }) {
@@ -68,9 +80,10 @@ export function createReviewMailHandler(env, { sendMail, request = fetch }) {
         for (let i = 0; i < batches.length; i += 5) {
           const settled = await Promise.all(batches.slice(i, i + 5).map(async batch => {
             let sent = false;
-            if (validRecipient(batch.email)) {
+            const message = reviewMessage(siteUrl, batch);
+            if (validRecipient(batch.email) && message.text) {
               try {
-                await sendMail(settings, batch.email, reviewMessage(siteUrl, batch), `review-${batch.first_event}@qq.com`);
+                await sendMail(settings, batch.email, message, `review-${batch.first_event}@qq.com`);
                 sent = true;
               } catch { /* do not log provider responses, credentials or personal details */ }
             }
@@ -100,7 +113,7 @@ export function createReviewMailHandler(env, { sendMail, request = fetch }) {
       try {
         await sendMail({ sender, password }, user.email, {
           subject: '【公益标书】审核通知试发',
-          text: `这是一封测试邮件。配置保存后，新发布的任务或岗位进入待审核时，平台会向管理员邮箱发信。\n\n管理后台：${siteUrl}#/admin`
+          text: `这是一封测试邮件。配置保存后，任务或岗位进入待审核时通知管理员；任务收到新报价时通知发布者。\n\n管理后台：${siteUrl}#/admin`
         });
       } catch { return json(502, { error: 'smtp_failed' }); }
       await rpc('review_mail_save_settings', { p_settings: { sender, password } });

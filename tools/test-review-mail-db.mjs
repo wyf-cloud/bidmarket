@@ -14,6 +14,10 @@ try {
     create table public.profiles(id uuid primary key references auth.users on delete cascade,is_admin boolean,banned boolean);
     create table public.tasks(id uuid primary key,status text not null default 'pending',title text);
     create table public.job_posts(like public.tasks including all);
+    alter table public.tasks add column owner_id uuid references public.profiles(id);
+    create table public.bids(id uuid primary key,task_id uuid references public.tasks(id),
+      provider_id uuid references public.profiles(id),status text not null default 'submitted',unique(task_id,provider_id));
+    grant insert, update on public.bids to authenticated;
     grant insert,update,select on public.tasks,public.job_posts to authenticated;
     create table vault.secrets(id uuid primary key default gen_random_uuid(), name text unique, value text);
     create view vault.decrypted_secrets as select id,name,value as decrypted_secret from vault.secrets;
@@ -43,7 +47,7 @@ try {
     insert into public.tasks(id,title) values ('${id(10)}','private title');
     insert into public.job_posts(id,title) values ('${id(11)}','private job title');
     update public.tasks set title='Updated' where id='${id(10)}';
-    insert into public.tasks values ('${id(12)}','open','Not pending');
+    insert into public.tasks(id,status,title) values ('${id(12)}','open','Not pending');
     commit;
     begin; insert into public.tasks(id) values ('${id(13)}'); rollback;`);
   assert.equal(await scalar('select count(*) from review_mail_private.outbox'), 4);
@@ -77,5 +81,39 @@ try {
   await exec(`update review_mail_private.outbox set attempts=8 where lease_token='${again.token}';`);
   assert.equal(await scalar(`select public.review_mail_finish('${again.token}','${id(1)}',false)`), true);
   assert.equal(await scalar("select count(*) from review_mail_private.outbox where state='failed'"), 1);
-  console.log('数据库检查通过：任务与岗位提交、待审编辑去重、事务回滚、岗位重新送审、管理员筛选、权限隔离、批次领取和发信重试。');
+  await exec(`insert into public.tasks(id,owner_id,status) values
+    ('${id(50)}','${id(3)}','open'),('${id(51)}','${id(3)}','open'),
+    ('${id(52)}','${id(4)}','open'),('${id(53)}','${id(1)}','open'),
+    ('${id(54)}','${id(3)}','pending'),('${id(55)}','${id(3)}','open');
+    insert into public.bids values ('${id(60)}','${id(50)}','${id(4)}','submitted');`);
+  const bidMigration = readFileSync(new URL('../supabase/migrations/2026-12-03-task-bid-mail.sql', import.meta.url), 'utf8');
+  for (let i = 0; i < 2; i++) await exec(bidMigration);
+  assert.equal(await scalar("select count(*) from review_mail_private.outbox where kind='bid'"), 0);
+  const insertBids = `insert into public.bids values
+    ('${id(61)}','${id(50)}','${id(1)}','submitted'),('${id(62)}','${id(50)}','${id(2)}','submitted'),
+    ('${id(63)}','${id(51)}','${id(1)}','submitted'),('${id(64)}','${id(52)}','${id(1)}','submitted'),
+    ('${id(65)}','${id(50)}','${id(3)}','submitted'),('${id(66)}','${id(53)}','${id(3)}','submitted'),
+    ('${id(67)}','${id(54)}','${id(1)}','submitted'),('${id(68)}','${id(51)}','${id(2)}','withdrawn'),
+    ('${id(69)}','${id(55)}','${id(4)}','submitted');`;
+  // A failed transaction cannot leave a pending email behind.
+  await exec(`begin; set local role authenticated; ${insertBids} rollback;`);
+  assert.equal(await scalar("select count(*) from review_mail_private.outbox where kind='bid'"), 0);
+  await exec(`set role authenticated; ${insertBids} reset role;
+    update public.bids set status='accepted' where id='${id(61)}';
+    update public.bids set status='withdrawn' where id='${id(63)}';
+    update public.tasks set status='cancelled' where id='${id(55)}';
+    insert into public.job_posts(id) values ('${id(58)}');`);
+  assert.deepEqual((await db.query("select record_id,recipient from review_mail_private.outbox where kind='bid' order by record_id")).rows,
+    [61,62,63,66,69].map(n => ({ record_id: id(n), recipient: id(n === 66 ? 1 : 3) })));
+  await exec('set role service_role');
+  const withBids = await scalar('select public.review_mail_claim()');
+  assert.deepEqual(withBids.batches.sort((a,b) => a.email.localeCompare(b.email)).map(x => [x.email,x.tasks,x.jobs,x.bid_tasks]), [
+    ['admin-a@example.org',1,1,[{ id:id(53), quotes:1 }]],
+    ['notadmin@example.org',0,0,[{ id:id(50), quotes:2 }]],
+  ]);
+  assert.equal(await scalar(`select public.review_mail_finish('${withBids.token}','${id(3)}',true)`), true);
+  await exec('reset role');
+  assert.equal(await scalar("select count(*) from review_mail_private.outbox where kind='bid' and state='sent'"), 2);
+  assert.equal(await scalar("select count(*) from review_mail_private.outbox where kind='bid' and state='skipped'"), 2);
+  console.log('数据库检查通过：审核通知、发布者报价通知、历史不补发、事务回滚、权限隔离、撤回/取消跳过、批次合并和发信重试。');
 } finally { await db.close(); }
