@@ -1,3 +1,7 @@
 [functions.admin-auth-smtp]
 # Validate the bearer token with Auth and check the live admin role inside the handler.
 verify_jwt = false
+
+[functions.review-mail]
+# Cron requests use a dedicated key; browser requests verify the current Auth user and admin role.
+verify_jwt = false

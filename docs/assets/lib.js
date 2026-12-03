@@ -284,10 +284,10 @@ export async function refreshUnread() {  if (!currentUid()) { state.unread = 0; 
   return state.unread;
 }
 
-export function needLogin(msg) {
+export function needLogin(msg, loginRoute = '#/login') {
   if (currentUid()) return true;
   toast(msg || '请先登录', 'error');
-  location.hash = '#/login';
+  location.hash = loginRoute;
   return false;
 }
 

@@ -216,6 +216,8 @@ export function viewRegister() {
    登录
    ============================================================ */
 export function viewLogin() {
+  const reviewTab = new URLSearchParams(location.hash.split('?')[1]).get('review');
+  const gotoReview = reviewTab === 'pending' || reviewTab === 'pending-jobs';
   app().innerHTML = `
     <div class="panel narrow">
       <h2>登录</h2>
@@ -261,7 +263,7 @@ export function viewLogin() {
       return;
     }
     toast('已登录');
-    location.hash = '#/me';
+    location.hash = gotoReview && state.profile.is_admin ? `#/admin?tab=${reviewTab}` : '#/me';
   };
 }
 

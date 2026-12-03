@@ -103,7 +103,13 @@ try {
     contentType: 'application/javascript', headers: { 'Access-Control-Allow-Origin': '*' },
     body: `const { createDemoClient } = await import('${origin}/assets/demo.js');
       export function createClient() { const client = createDemoClient(); const session = client.auth.getSession.bind(client.auth);
-        client.auth.getSession = async () => { const r = await session(); if(r.data.session) r.data.session.access_token = 'test-jwt'; return r; };
+        let cachedAdmin;
+        client.auth.getSession = async () => { const r = await session(); if(r.data.session) { r.data.session.access_token = 'test-jwt'; cachedAdmin ||= r.data.session; } return r; };
+        const signIn = client.auth.signInWithPassword.bind(client.auth);
+        client.auth.signInWithPassword = async ({ email, password }) => {
+          if (email !== 'admin@example.org' || password !== 'fake-admin-test-password') return signIn({ email, password });
+          return { data: { session: cachedAdmin } };
+        };
         const from = client.from.bind(client);
         client.from = table => {
           if (table === 'site_settings') return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { id: 1 }, error: null }) }) }) };
@@ -119,6 +125,16 @@ try {
     }
     return route.fulfill({ json: { host: 'smtp.example.org', port: '587', username: 'user@example.org', senderEmail: 'user@example.org', senderName: '标书平台', configured: true, allowedHosts: ['smtp.example.org'] } });
   });
+  const reviewSaves = [];
+  await admin.route('**/functions/v1/review-mail', async route => {
+    if (route.request().method() === 'POST') {
+      reviewSaves.push({ body: route.request().postDataJSON(), headers: route.request().headers() });
+      return reviewSaves.length === 1
+        ? route.fulfill({ status: 502, json: { error: 'smtp_failed' } })
+        : route.fulfill({ json: { configured: true, sender: 'sender@qq.com', recipient: 'admin@example.org' } });
+    }
+    return route.fulfill({ json: { configured: false, sender: 'sender@qq.com', recipient: 'admin@example.org' } });
+  });
   await ready(admin, '#/admin?tab=settings');
   const password = admin.getByLabel('SMTP 授权码 / 密码');
   assert.equal(await password.inputValue(), '');
@@ -131,6 +147,42 @@ try {
   assert.equal(saves[0].headers.authorization, 'Bearer test-jwt');
   await admin.getByRole('heading', { name: '首页文案' }).waitFor();
   await admin.getByRole('heading', { name: '公告条目（0）' }).waitFor();
+  const reviewPanel = admin.locator('#review-mail-panel');
+  const reviewPassword = reviewPanel.getByLabel('审核邮件 SMTP 授权码');
+  const reviewSave = reviewPanel.getByRole('button', { name: '试发并保存审核通知' });
+  assert.equal(await reviewPanel.getByLabel('QQ 发件邮箱').inputValue(), 'sender@qq.com');
+  assert.equal(await reviewPassword.inputValue(), '');
+  await reviewPassword.fill('MockReviewCode');
+  await reviewSave.click();
+  await reviewPanel.getByText('试发未成功', { exact: false }).waitFor();
+  assert.equal(await reviewPanel.getByText('未启用', { exact: true }).count(), 1);
+  assert.equal(await reviewPassword.inputValue(), '');
+  await reviewPassword.fill('MockReviewCode');
+  await reviewSave.click();
+  await reviewPanel.getByText('审核通知设置已保存', { exact: false }).waitFor();
+  assert.equal(await reviewPanel.getByText('已启用', { exact: true }).count(), 1);
+  assert.equal(await reviewPassword.inputValue(), '');
+  assert.equal(reviewSaves.length, 2);
+  assert.deepEqual(reviewSaves[1].body, { sender: 'sender@qq.com', password: 'MockReviewCode' });
+  assert.equal(reviewSaves[1].headers.authorization, 'Bearer test-jwt');
+  assert.equal(saves.length, 1);
+  await admin.evaluate(() => { location.hash = '#/admin?tab=pending'; });
+  await admin.locator('[data-atab="pending"].active').waitFor();
+  await admin.evaluate(() => { location.hash = '#/admin?tab=pending-jobs'; });
+  await admin.locator('[data-atab="pending-jobs"].active').waitFor();
+  console.log('通过：审核通知配置试发失败保持未启用、保存成功才启用、清除输入框；两类审核页链接正确且不影响原 SMTP 设置。');
+  await admin.evaluate(() => { location.hash = '#/'; });
+  await admin.waitForURL(url => url.hash === '#/');
+  await admin.evaluate(async () => {
+    const { signOut } = await import('/assets/lib.js');
+    await signOut(); location.hash = '#/admin?tab=pending-jobs';
+  });
+  await admin.waitForURL(url => url.hash === '#/login?review=pending-jobs');
+  await admin.getByLabel('邮箱', { exact: true }).fill('admin@example.org');
+  await admin.getByLabel('密码', { exact: true }).fill('fake-admin-test-password');
+  await admin.getByRole('button', { name: '登录', exact: true }).click();
+  await admin.locator('[data-atab="pending-jobs"].active').waitFor();
+  console.log('通过：未登录管理员打开审核邮件链接，登录后自动返回岗位审核页。');
   assert.deepEqual(errors, []);
   console.log('通过：管理员 SMTP 表单读取、保存、密码不回填，原有设置仍显示；浏览器未出现脚本错误。');
 } finally {

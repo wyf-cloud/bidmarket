@@ -118,6 +118,10 @@ git -c http.proxy= -c https.proxy= -c http.sslBackend=openssl push -u origin mai
 
 后台修改 SMTP 只会保存配置，不代表邮件投递成功。端口支持 465（TLS）和 587（STARTTLS）；主机名来自服务端允许列表，授权码保存后不回显。第一次配置可直接在 Supabase 项目后台完成。
 
+## 待审核邮件
+
+用户新发布任务或岗位进入待审核时，后台会通知邮箱已验证、未被封禁的管理员。管理员在「管理 → 设置 → 审核通知邮件」试发并保存 QQ 发件邮箱和 SMTP 授权码，首次启用需独立于注册邮件配置。部署、验证及停用步骤见 [审核邮件上线手册](supabase/maintenance/review-mail-rollout.md)。
+
 ## 权限模型
 
 所有访问控制都在数据库 RLS 里，前端绕不过去：

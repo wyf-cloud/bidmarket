@@ -8,13 +8,16 @@ import {
 import { empty, renderHeader, openDialog, confirmDialog, refreshTicker } from './ui.js';
 import { DEFAULT_COPY } from './content.js';
 import { renderSmtpSettings } from './admin-smtp.js';
+import { renderReviewMailSettings } from './admin-review-mail.js';
 
 const app = () => document.getElementById('app');
 
 const COLOR_LABEL = { default: '默认', red: '强调红', warm: '暖黄', green: '绿色' };
 
 export async function viewAdmin() {
-  if (!needLogin('请先登录')) return;
+  const tab = new URLSearchParams(location.hash.split('?')[1]).get('tab') || 'overview';
+  const reviewTab = tab === 'pending' || tab === 'pending-jobs';
+  if (!needLogin('请先登录', reviewTab ? `#/login?review=${tab}` : '#/login')) return;
   await loadProfile();
   if (!state.profile || !state.profile.is_admin) {
     app().innerHTML = `<div class="panel"><h2>无权访问</h2>
@@ -23,7 +26,6 @@ export async function viewAdmin() {
     return;
   }
 
-  const tab = (location.hash.split('?')[1] || '').replace('tab=', '') || 'overview';
   app().innerHTML = `
     <section class="section">
       <div class="section-head"><h2>管理后台</h2></div>
@@ -408,9 +410,11 @@ async function renderReports(body) {
    站点设置
    ============================================================ */
 async function renderSettings(body) {
-  body.innerHTML = `<div class="panel" id="smtp-panel"><h2>发件邮箱 / SMTP</h2><p class="sub">读取中…</p></div>
+  body.innerHTML = `<div class="panel" id="review-mail-panel"><h2>审核通知邮件</h2><p class="sub">读取中…</p></div>
+    <div class="panel" id="smtp-panel"><h2>发件邮箱 / SMTP</h2><p class="sub">读取中…</p></div>
     <div id="other-settings"></div>`;
   void renderSmtpSettings(body.querySelector('#smtp-panel'));
+  void renderReviewMailSettings(body.querySelector('#review-mail-panel'));
   body = body.querySelector('#other-settings');
   const [sRes, aRes] = await Promise.all([
     db.from('site_settings')
