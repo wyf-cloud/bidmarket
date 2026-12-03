@@ -41,6 +41,18 @@
     </div>
   </footer>
 
+  <dialog id="entry-terms" class="entry-terms" aria-labelledby="entry-terms-title">
+    <div class="entry-terms-head">
+      <h2 id="entry-terms-title">服务协议</h2>
+      <span class="muted small" id="entry-terms-updated"></span>
+    </div>
+    <div class="entry-terms-body" id="entry-terms-body" role="region" aria-label="协议正文" tabindex="0" autofocus></div>
+    <form class="entry-terms-actions" method="dialog">
+      <span class="muted small">滚动查看完整协议</span>
+      <button class="btn btn-primary" type="submit">已阅读，继续</button>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast" hidden></div>
 
   <script src="./assets/config.js"></script>
@@ -86,6 +98,7 @@
       });
     })();
   </script>
+  <script type="module" src="./assets/entry-terms.js"></script>
   <script type="module" src="./assets/app.js"></script>
 </body>
 </html>

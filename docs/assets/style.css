@@ -560,6 +560,56 @@ input[type="checkbox"], input[type="radio"] {
 .legal-sec p { margin: 0; font-size: 14px; color: var(--ink-2); line-height: 1.9; }
 .lead-small { font-size: 14px; color: var(--ink-2); line-height: 1.9; margin: 0; }
 
+/* ---------- 进站服务协议 ---------- */
+html:has(.entry-terms[open]) { overflow: hidden; }
+.entry-terms {
+  width: min(720px, calc(100% - 24px));
+  max-height: calc(100vh - 24px);
+  max-height: min(720px, calc(100dvh - 24px));
+  padding: 0;
+  overflow: hidden;
+  background: var(--paper-solid);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+.entry-terms[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.entry-terms::backdrop { background: rgba(31, 27, 22, .48); }
+.entry-terms-head, .entry-terms-body, .entry-terms-actions {
+  padding: 16px clamp(16px, 4vw, 32px);
+}
+.entry-terms-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.entry-terms-head h2 { margin: 0; font: 500 24px/1.4 var(--font-display); }
+.entry-terms-body { overflow: auto; overscroll-behavior: contain; }
+.entry-terms-body .legal-sec { margin-top: 20px; }
+.entry-terms-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.entry-terms-actions .btn { min-height: 44px; }
+.entry-terms-body:focus-visible { outline: 2px solid var(--line-strong); outline-offset: -3px; }
+.entry-terms-actions .btn:focus-visible { outline: 2px solid var(--seal); outline-offset: 2px; }
+@media (max-width: 480px) {
+  .entry-terms-head, .entry-terms-actions { padding-block: 12px; }
+  .entry-terms-actions .btn { flex: 1 0 134px; }
+}
+
 .footer { border-top: 1px solid var(--line); padding: 32px 0 48px; font-size: 13px; color: var(--ink-2); }
 .footer p { margin: 0 0 6px; }
 .footer a { color: var(--muted); }

@@ -28,6 +28,7 @@ const state = page => page.evaluate(() => {
   const p = window.__gameQA.current.p;
   return { x:p.x, y:p.y, time:window.__gameQA.current.time, frames:window.__gameQA.frames };
 });
+const dismissEntryTerms = page => page.getByRole('button', { name:'已阅读，继续' }).click();
 const mode = (page, name) => page.locator(`${cabinet}[data-game-mode="${name}"]`).waitFor();
 
 async function assertNarrowLayout(page, width, label, selectors) {
@@ -74,6 +75,7 @@ async function setUp(options) {
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   await page.goto(url);
+  await dismissEntryTerms(page);
   await mode(page, 'ready');
   await page.evaluate(async () => {
     const { createDemoClient } = await import('/assets/demo.js');
@@ -165,6 +167,7 @@ try {
     await rows(page).first().waitFor();
     assert.equal(await rows(page).count(), 1);
     await page.reload();
+    await dismissEntryTerms(page);
     await mode(page, 'ready');
     await page.locator('[data-game-board] .empty', { hasText:'还没有成绩' }).waitFor();
     console.log('Route + demo leaderboard: fixture victory inserts one row, re-entry keeps it, reload clears it, and old engine stops on exit.');
