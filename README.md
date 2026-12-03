@@ -1,6 +1,6 @@
 # 标书报价 · 任务撮合平台
 
-无服务器方案：静态前端放 GitHub Pages / Cloudflare Pages，注册、登录、数据库、权限、文件存储、实时消息全部由 Supabase 承担。**没有云服务器，也没有自己的后端代码。**
+无服务器方案：静态前端放 GitHub Pages / Cloudflare Pages，注册、登录、数据库、权限、文件存储、实时消息全部由 Supabase 承担。无需自建服务器；管理员 SMTP 设置由 Supabase Edge Function 处理。
 
 ```
 bidmarket/
@@ -9,7 +9,7 @@ bidmarket/
 │  ├─ index.html
 │  ├─ start.bat             # 本地预览：起服务并打开浏览器
 │  └─ assets/
-│     ├─ config.js          # 唯一要填的地方
+│     ├─ config.js          # 前端公开 URL / anon key
 │     ├─ lib.js             # Supabase 客户端、状态、工具
 │     ├─ ui.js              # 顶栏、卡片、弹窗、附件列表
 │     ├─ views-feed.js      # 首页 / 大厅 / 任务详情 / 发布编辑
@@ -24,8 +24,8 @@ bidmarket/
 ## 功能清单
 
 **账号**
-- 账号密码注册登录（账号可填手机号或邮箱，**不走短信验证码**）
-- 找回密码（真实邮箱收重置链接；手机号账号由管理员后台处理）
+- 使用真实邮箱注册：先输入 6 位验证码，再设置昵称和密码；登录仅使用邮箱和密码
+- 找回密码：输入发送到注册邮箱的数字验证码，再设置新密码
 - 修改密码、编辑昵称 / 简介 / 手机号 / 微信
 - 联系方式单独存表，仅本人和管理员可见
 
@@ -57,6 +57,7 @@ bidmarket/
 
 **管理**
 - 概览统计、用户认证 / 封禁、任务下架、岗位审核与下架、举报处理
+- 「管理 → 设置 → 发件邮箱 / SMTP」：配置服务器、端口、用户名、授权码、发件邮箱和名称
 - 封禁用户无法发布、报价、投递、发消息（数据库层强制）
 
 ## 本地预览（重要）
@@ -70,22 +71,17 @@ bidmarket/
 
 用 HTTP 打开后，如果 `config.js` 还是空的，会自动进入**演示模式**：
 用内存假数据把首页、大厅、详情、报价、消息、互评、后台全部跑起来，不联网、不需要 Supabase。
-顶部横幅可以切换三种身份（发布方 / 服务方 / 未认证用户），数据刷新即重置。
+顶部横幅可以切换三种身份（发布方 / 服务方 / 未认证用户），数据刷新即重置。演示验证码为 `123456`，不会发邮件。
 
 点横幅右侧「接入真实数据库」会显示正式环境的接入步骤。
 
-## 五步上线
+## 上线与账号切换
 
-1. **建 Supabase 项目**：<https://supabase.com> → New project。区域选 Singapore 或 Tokyo。
-2. **建表**：Dashboard → SQL Editor，把 `supabase/schema.sql` 整段执行。
-   文件按 v1 → v8 排列，全部幂等，可以整体重跑。招聘模块在
-   `supabase/migrations/2026-11-27-recruit.sql`，单独执行一次（v9）。
-3. **关掉邮箱确认**：Authentication → Providers → Email → 关闭 `Confirm email`。
-4. **填配置**：Project Settings → API，把 `Project URL` 和 `anon public` 填进 `docs/assets/config.js`。
-5. **部署**：仓库推到 GitHub → Settings → Pages → 分支 `main`、目录 `/docs`。
-   Cloudflare Pages 也行：连仓库、构建命令留空、输出目录 `docs`。
+- **全新站点**：按顺序执行 `supabase/schema.sql`、`supabase/migrations/2026-11-27-recruit.sql`、`supabase/migrations/2026-12-03-email-registration.sql`。在 `docs/assets/config.js` 填入项目 URL 和公开 anon key。配置 SMTP、验证码模板及 Edge Function 后，部署网站（GitHub Pages：`main` / `/docs`）。
+- **已有站点**：按 [邮箱注册上线与旧账号清理手册](supabase/maintenance/email-registration-rollout.md) 切换。旧账号清理是独立的维护操作，不会随迁移或发版运行。先预演、备份并核对关联数据，再决定是否提交清理。
+- 必须开启 **Confirm email**，并使用只展示验证码、不含登录链接的邮件模板。切换时用 `tools/configure-email-auth.mjs` 核对实际 Auth 配置，单改页面不等于生效。
 
-> `anon key` 是公开密钥，提交到公开仓库是正常的。真正不能外泄的是 `service_role` key，本项目用不到。
+不要把 SMTP 授权码、管理 API 令牌、`service_role` key 或数据库密码写进前端、工单或 Git 仓库。
 
 ## 推送到 GitHub（本机特调）
 
@@ -116,30 +112,11 @@ git -c http.proxy= -c https.proxy= -c http.sslBackend=openssl push -u origin mai
 - 还有「写入自检」，会建一条任务再删掉，验证写权限
 - 失败项可以一键复制，直接贴出来排查
 
-## 设置第一个管理员
+## 管理员与发件邮箱
 
-```sql
--- 按邮箱（注册时填的账号）
-update public.profiles set is_admin = true
-where id = (select id from auth.users where email = '你的账号@example.com');
+站点上线后，指定的管理员须先通过新流程完成邮箱验证。由 Supabase 项目管理员按[手册中的 SQL](supabase/maintenance/email-registration-rollout.md#恢复管理员并验收)为该邮箱新建的账号授予权限；站点不自动给首位用户授予管理员权限。
 
--- 或把最早注册的用户设为管理员
-update public.profiles set is_admin = true
-where id = (select id from auth.users order by created_at limit 1);
-```
-
-刷新后顶栏出现「管理」。之后可以在界面上认证或封禁其他用户。
-
-## 账号与密码
-
-账号不是邮箱格式时，会合成内部邮箱 `账号@example.com` 交给 Supabase Auth。
-好处是完全不走短信、注册即用；代价是**收不到重置邮件**。
-
-- 真实邮箱注册：登录页「找回密码」可直接自助重置。
-- 手机号账号：需要管理员在 Supabase 后台或通过服务端脚本重置。
-
-Supabase 免费版内置邮件服务有频率限制（每小时几封），找回密码功能上线前建议在
-Authentication → SMTP 配置自己的发信服务。
+后台修改 SMTP 只会保存配置，不代表邮件投递成功。端口支持 465（TLS）和 587（STARTTLS）；主机名来自服务端允许列表，授权码保存后不回显。第一次配置可直接在 Supabase 项目后台完成。
 
 ## 权限模型
 
@@ -183,11 +160,11 @@ Authentication → SMTP 配置自己的发信服务。
 **打开显示「还差一步：配置 Supabase」**
 正常，`config.js` 还是空的。填完 URL 和 anon key 才会出现首页。
 
-**注册后没登录 / 提示去查邮箱**
-Supabase 里 `Confirm email` 没关。
+**收不到验证码**
+先检查邮箱地址及垃圾邮件；发送后至少等 60 秒才可重发。管理员检查是否配置了自定义 SMTP、发件邮箱是否获得服务商授权、服务商日志或限额，以及 Auth 里是否开启了邮箱确认并应用了数字验证码模板。
 
 **任务大厅一直加载中**
-数据库还没建，或 RLS 策略没执行成功。回 SQL Editor 重跑 `schema.sql`。
+检查基础表、招聘迁移和邮箱注册迁移是否都已执行；生产环境不要单独重跑旧版 `schema.sql`，否则可能覆盖邮箱注册的权限规则。
 
 ## 已知限制
 
@@ -195,7 +172,7 @@ Supabase 里 `Confirm email` 没关。
 - **没有备案**：用 `pages.dev` / `github.io` 默认域名不需要备案；绑自定义域名到国内节点则必须 ICP 备案。
 - Supabase 免费项目**闲置 7 天会暂停**，低流量期要留意。
 - 附件不做病毒扫描；大文件建议先压缩。
-- 通知只写库 + 实时推送，没有短信 / 邮件 / 微信提醒。
+- 业务通知只写库 + 实时推送；邮件仅用于账号相关操作。
 - 招聘模块不做背景调查、不代发工资、不参与劳动合同；岗位信息由发布者负责，平台只做审核与举报处理。
 
 ## 建议的运营节奏

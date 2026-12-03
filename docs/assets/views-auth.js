@@ -2,7 +2,7 @@
    页面：注册 / 登录 / 找回密码 / 我的 / 设置 / 通知
    ============================================================ */
 import {
-  db, state, esc, toast, zhError, toEmail, currentUid, loadProfile,
+  db, state, DEMO, esc, toast, zhError, normalizeEmail, currentUid, loadProfile,
   refreshUnread, needLogin, signOut, dateText, timeText, fullTime,
   TASK_STATUS, BID_STATUS, APP_STATUS, JOB_STATUS, money, stars, salaryFull, employerName
 } from './lib.js';
@@ -16,60 +16,200 @@ async function afterAuth() {
   renderHeader();
 }
 
+const OTP_WAIT = 60;
+
+function authNotice(box, message, error = false) {
+  box.innerHTML = `<div class="alert alert-${error ? 'error' : 'info'}">${esc(message)}</div>`;
+}
+
+function codeForm(id, action) {
+  return `<form id="${id}" hidden>
+    <p class="sub" data-otp-email></p>
+    <div class="field"><label for="${id}-code">邮箱验证码</label>
+      <input id="${id}-code" name="token" required type="text" inputmode="numeric"
+             autocomplete="one-time-code" minlength="6" maxlength="6" pattern="[0-9]{6}" placeholder="6 位数字">
+    </div>
+    <button class="btn btn-primary btn-block" type="submit">${action}</button>
+    <div class="row" style="margin-top:12px">
+      <button type="button" class="btn btn-ghost" data-otp-resend>重新发送</button>
+      <button type="button" class="btn btn-ghost" data-otp-change>更换邮箱</button>
+    </div>
+  </form>`;
+}
+
+function bindEmailOtp({ id, mode, send, resend, verified }) {
+  const initial = document.getElementById(`${id}-form`);
+  const code = document.getElementById(`${id}-otp`);
+  const message = document.getElementById(`${id}-msg`);
+  const resendButton = code.querySelector('[data-otp-resend]');
+  const changeButton = code.querySelector('[data-otp-change]');
+  const initialButton = initial.querySelector('[type="submit"]');
+  const confirmButton = code.querySelector('[type="submit"]');
+  let email = '', nextSend = 0, timer, busy = false;
+  const hideTimer = new MutationObserver(() => {
+    if (!initial.isConnected) { clearInterval(timer); hideTimer.disconnect(); }
+  });
+  hideTimer.observe(app(), { childList: true });
+  const updateButtons = () => {
+    const wait = Math.max(0, Math.ceil((nextSend - Date.now()) / 1000));
+    initialButton.disabled = confirmButton.disabled = changeButton.disabled = busy;
+    resendButton.disabled = busy || wait > 0;
+    resendButton.textContent = wait ? `${wait} 秒后重发` : '重新发送';
+    if (wait === 0) clearInterval(timer);
+  };
+  const startTimer = () => {
+    nextSend = Date.now() + OTP_WAIT * 1000;
+    clearInterval(timer);
+    timer = setInterval(updateButtons, 250);
+  };
+  async function run(fn) {
+    if (busy) return;
+    busy = true;
+    updateButtons();
+    try { await fn(); }
+    catch (error) { authNotice(message, zhError(error?.message), true); }
+    finally { busy = false; updateButtons(); }
+  }
+  function sent() {
+    authNotice(message, DEMO
+      ? '演示模式：验证码为 123456，不会发送真实邮件。'
+      : '如果该邮箱可办理此操作，验证码会发到邮箱，10 分钟内有效。没收到时请检查垃圾邮件。');
+    startTimer();
+    code.elements.token.value = '';
+    code.elements.token.focus();
+  }
+
+  initial.onsubmit = (event) => {
+    event.preventDefault();
+    return run(async () => {
+      const values = new FormData(initial);
+      const address = normalizeEmail(values.get('email'));
+      if (!address) throw new Error('请输入有效的邮箱地址');
+      await send(address, values);
+      if (!initial.isConnected) return;
+      email = address;
+      code.querySelector('[data-otp-email]').textContent = `验证邮箱：${email}`;
+      initial.hidden = true;
+      code.hidden = false;
+      sent();
+    });
+  };
+  resendButton.onclick = () => run(async () => {
+    if (Date.now() < nextSend) return;
+    await resend(email);
+    sent();
+  });
+  changeButton.onclick = () => {
+    clearInterval(timer);
+    code.reset();
+    code.hidden = true;
+    initial.hidden = false;
+    message.innerHTML = '';
+    initial.elements.email.focus();
+  };
+  code.onsubmit = (event) => {
+    event.preventDefault();
+    return run(async () => {
+      const token = code.elements.token.value.trim();
+      if (!/^[0-9]{6}$/.test(token)) throw new Error('请输入 6 位数字验证码');
+      const { data, error } = await db.auth.verifyOtp({ email, token, type: mode });
+      if (error || !data?.session || !data.session.user?.email_confirmed_at) {
+        throw error || new Error('验证码未通过，请重新获取后再试');
+      }
+      if (!code.isConnected) return;
+      await verified(data.session);
+    });
+  };
+}
+
 /* ============================================================
    注册
    ============================================================ */
 export function viewRegister() {
   app().innerHTML = `
     <div class="panel narrow">
-      <h2>注册账号</h2>
-      <p class="sub">账号可以是手机号或邮箱，密码直接注册，不需要验证码。</p>
-      <div id="reg-err"></div>
+      <h2>邮箱注册</h2>
+      <p class="sub">使用能收信的邮箱。输入邮件中的 6 位验证码后，账号才会开通。</p>
+      <div id="reg-msg" aria-live="polite"></div>
       <form id="reg-form">
-        <div class="field"><label>账号</label>
-          <input name="account" required autocomplete="username" placeholder="手机号或邮箱">
-          <div class="hint">建议填邮箱：只有真实邮箱才能自助找回密码。</div></div>
-        <div class="field"><label>昵称</label>
-          <input name="nickname" required maxlength="20" placeholder="展示在任务和报价里"></div>
-        <div class="field"><label>密码</label>
-          <input name="password" type="password" required minlength="6"
-                 autocomplete="new-password" placeholder="至少 6 位"></div>
-        <button class="btn btn-primary btn-block" type="submit">注册并登录</button>
+        <div class="field"><label for="reg-email">注册邮箱</label>
+          <input id="reg-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="name@domain.com"></div>
+        <button class="btn btn-primary btn-block" type="submit">发送注册验证码</button>
       </form>
-      <p class="muted small" style="margin-top:16px">
-        已有账号？<a href="#/login">去登录</a>
-      </p>
+      ${codeForm('reg-otp', '验证邮箱')}
+      <p id="reg-login-link" class="muted small" style="margin-top:16px">已有账号？<a href="#/login">去登录</a></p>
+      <form id="reg-finish" hidden>
+        <p class="sub">邮箱验证成功。请设置昵称和登录密码。</p>
+        <div class="field"><label for="reg-nickname">昵称</label>
+          <input id="reg-nickname" name="nickname" required maxlength="20" autocomplete="nickname" placeholder="展示在任务和报价里"></div>
+        <div class="field"><label for="reg-password">密码</label>
+          <input id="reg-password" name="password" type="password" required minlength="8" autocomplete="new-password" placeholder="至少 8 位"></div>
+        <button class="btn btn-primary btn-block" type="submit">完成注册</button>
+        <p class="hint">如果离开后还没设置密码，可在登录页通过「找回密码」继续。</p>
+      </form>
     </div>`;
-
-  const form = document.getElementById('reg-form');
-  const errBox = document.getElementById('reg-err');
-
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    const fd = new FormData(form);
-    const btn = form.querySelector('button');
-    btn.disabled = true;
-    const { data, error } = await db.auth.signUp({
-      email: toEmail(String(fd.get('account')).trim()),
-      password: String(fd.get('password')),
-      options: { data: { nickname: String(fd.get('nickname')).trim() } }
-    });
-    btn.disabled = false;
-
-    if (error) {
-      errBox.innerHTML = `<div class="alert alert-error">${esc(zhError(error.message))}</div>`;
-      return;
+  const finish = document.getElementById('reg-finish');
+  const message = document.getElementById('reg-msg');
+  let verifiedId;
+  finish.onsubmit = async (event) => {
+    event.preventDefault();
+    const button = finish.querySelector('[type="submit"]');
+    const values = new FormData(finish);
+    const nickname = String(values.get('nickname')).trim();
+    if (!nickname) return authNotice(message, '请填写昵称', true);
+    if (!verifiedId || verifiedId !== currentUid()) {
+      return authNotice(message, '登录状态已失效，请通过找回密码重新验证邮箱。', true);
     }
-    if (!data.session) {
-      errBox.innerHTML = `<div class="alert alert-info">
-        注册成功，但项目开启了邮箱确认。请到 Supabase 关闭 Confirm email，或先查收邮件。</div>`;
-      return;
-    }
-    state.session = data.session;
-    await afterAuth();
-    toast('注册成功');
-    location.hash = '#/tasks';
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const { error: profileError } = await db.from('profiles').update({ nickname }).eq('id', verifiedId);
+      if (profileError) throw profileError;
+      const { error: passwordError } = await db.auth.updateUser({ password: String(values.get('password')) });
+      if (passwordError) throw passwordError;
+      finish.reset();
+      await afterAuth();
+      if (finish.isConnected) {
+        toast('邮箱验证成功，已注册');
+        location.hash = '#/tasks';
+      }
+    } catch (error) { authNotice(message, zhError(error?.message), true); }
+    finally { button.disabled = false; }
   };
+  bindEmailOtp({ id: 'reg', mode: 'signup',
+    async send(email) {
+      // Auth requires a password to stage a signup. Use a random temporary one;
+      // only a verified email owner chooses the real password and nickname.
+      const random = crypto.getRandomValues(new Uint8Array(24));
+      const password = 'Aa9!' + [...random].map(n => n.toString(16).padStart(2, '0')).join('');
+      const { data, error } = await db.auth.signUp({ email, password });
+      if (error) throw error;
+      if (data?.session) {
+        await db.auth.signOut({ scope: 'local' });
+        throw new Error('注册验证配置异常，请联系管理员');
+      }
+    },
+    async resend(email) {
+      const { error } = await db.auth.resend({ email, type: 'signup' });
+      if (error) throw error;
+    },
+    async verified(session) {
+      state.session = session;
+      await afterAuth();
+      if (!state.profile) {
+        await signOut();
+        renderHeader();
+        throw new Error('邮箱已验证，但账号资料暂不可用，请联系管理员。');
+      }
+      if (!finish.isConnected) return;
+      verifiedId = session.user.id;
+      document.getElementById('reg-otp').hidden = true;
+      document.getElementById('reg-login-link').hidden = true;
+      message.innerHTML = '';
+      finish.hidden = false;
+      finish.elements.nickname.focus();
+    }
+  });
 }
 
 /* ============================================================
@@ -79,13 +219,13 @@ export function viewLogin() {
   app().innerHTML = `
     <div class="panel narrow">
       <h2>登录</h2>
-      <p class="sub">用注册时的账号和密码登录。</p>
+      <p class="sub">用注册邮箱和密码登录。还没验证邮箱？请前往注册页重新获取验证码。</p>
       <div id="login-err"></div>
       <form id="login-form">
-        <div class="field"><label>账号</label>
-          <input name="account" required autocomplete="username" placeholder="手机号或邮箱"></div>
-        <div class="field"><label>密码</label>
-          <input name="password" type="password" required autocomplete="current-password"></div>
+        <div class="field"><label for="login-email">邮箱</label>
+          <input id="login-email" name="email" type="email" required maxlength="254" autocomplete="username" placeholder="注册邮箱"></div>
+        <div class="field"><label for="login-password">密码</label>
+          <input id="login-password" name="password" type="password" required autocomplete="current-password"></div>
         <button class="btn btn-primary btn-block" type="submit">登录</button>
       </form>
       <p class="muted small" style="margin-top:16px">
@@ -100,9 +240,11 @@ export function viewLogin() {
     e.preventDefault();
     const fd = new FormData(form);
     const btn = form.querySelector('button');
+    const email = normalizeEmail(fd.get('email'));
+    if (!email) { authNotice(errBox, '请输入有效的邮箱地址', true); return; }
     btn.disabled = true;
     const { data, error } = await db.auth.signInWithPassword({
-      email: toEmail(String(fd.get('account')).trim()),
+      email,
       password: String(fd.get('password'))
     });
     btn.disabled = false;
@@ -112,6 +254,12 @@ export function viewLogin() {
     }
     state.session = data.session;
     await afterAuth();
+    if (!state.profile || !data.session?.user?.email_confirmed_at) {
+      await signOut();
+      renderHeader();
+      authNotice(errBox, '账号尚未开通或资料暂不可用，请确认邮箱验证已完成后再试。', true);
+      return;
+    }
     toast('已登录');
     location.hash = '#/me';
   };
@@ -124,39 +272,27 @@ export function viewReset() {
   app().innerHTML = `
     <div class="panel narrow">
       <h2>找回密码</h2>
-      <p class="sub">输入注册时用的真实邮箱，会收到一封重置链接。</p>
-      <div id="reset-msg"></div>
+      <p class="sub">验证注册邮箱后，即可设置新密码。</p>
+      <div id="reset-msg" aria-live="polite"></div>
       <form id="reset-form">
-        <div class="field"><label>邮箱</label>
-          <input name="email" type="email" required placeholder="you@example.com">
-          <div class="hint">如果注册时填的是手机号（内部邮箱 @example.com），收不到邮件，
-            请联系管理员在后台重置。</div></div>
-        <button class="btn btn-primary btn-block" type="submit">发送重置邮件</button>
+        <div class="field"><label for="reset-email">注册邮箱</label>
+          <input id="reset-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="注册邮箱"></div>
+        <button class="btn btn-primary btn-block" type="submit">发送重置验证码</button>
       </form>
+      ${codeForm('reset-otp', '验证并设置新密码')}
       <p class="muted small" style="margin-top:16px"><a href="#/login">返回登录</a></p>
     </div>`;
-
-  const form = document.getElementById('reset-form');
-  const msg = document.getElementById('reset-msg');
-
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    const fd = new FormData(form);
-    const email = String(fd.get('email')).trim();
-    const btn = form.querySelector('button');
-    btn.disabled = true;
-    const { error } = await db.auth.resetPasswordForEmail(email, {
-      // 不要带 #/settings：Supabase 会在后面拼 #access_token，带 hash 会拼坏
-      redirectTo: location.origin + location.pathname
-    });
-    btn.disabled = false;
-    if (error) {
-      msg.innerHTML = `<div class="alert alert-error">${esc(zhError(error.message))}</div>`;
-      return;
-    }
-    msg.innerHTML = `<div class="alert alert-info">
-      如果该邮箱已注册，重置邮件会在几分钟内送达。点开链接后回到本站设置新密码。</div>`;
+  const send = async (email) => {
+    const { error } = await db.auth.resetPasswordForEmail(email);
+    if (error) throw error;
   };
+  bindEmailOtp({ id: 'reset', mode: 'recovery', send, resend: send,
+    async verified(session) {
+      state.session = session;
+      await afterAuth();
+      location.hash = '#/settings';
+    }
+  });
 }
 
 /* ============================================================
@@ -313,7 +449,6 @@ export async function viewSettings() {
     .select('*').eq('user_id', currentUid()).maybeSingle();
   const c = contact || {};
   const email = (state.session && state.session.user) ? state.session.user.email : '';
-  const synthetic = /@bid\.local$/i.test(email || '');
 
   app().innerHTML = `
     <div class="panel">
@@ -339,13 +474,13 @@ export async function viewSettings() {
 
     <div class="panel">
       <h2>修改密码</h2>
-      <p class="sub">当前账号：${esc(email || '—')}${synthetic ? '（手机号注册，收不到重置邮件）' : ''}</p>
+      <p class="sub">当前邮箱：${esc(email || '—')}</p>
       <form id="pwd-form">
         <div class="row">
           <div class="field"><label>新密码</label>
-            <input name="password" type="password" required minlength="6" autocomplete="new-password"></div>
+            <input name="password" type="password" required minlength="8" autocomplete="new-password"></div>
           <div class="field"><label>确认新密码</label>
-            <input name="password2" type="password" required minlength="6" autocomplete="new-password"></div>
+            <input name="password2" type="password" required minlength="8" autocomplete="new-password"></div>
         </div>
         <button class="btn btn-primary" type="submit">更新密码</button>
       </form>

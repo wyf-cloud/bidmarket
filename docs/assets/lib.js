@@ -222,8 +222,12 @@ export function zhError(msg = '') {
     return '账号格式不被接受，请改用真实邮箱注册';
   }
   if (/User already registered/i.test(m)) return '该账号已注册，请直接登录';
-  if (/Password should be at least/i.test(m)) return '密码至少 6 位';
-  if (/Email not confirmed/i.test(m)) return '账号未确认，请检查邮箱';
+  if (/Password should be at least/i.test(m)) return '密码长度不符合要求';
+  if (/Email not confirmed/i.test(m)) return '邮箱尚未验证，请前往注册页获取验证码';
+  if (/otp.*expired|token has expired|invalid.*token|token.*invalid/i.test(m)) return '验证码错误或已过期，请检查后重试或重新获取';
+  if (/rate limit|too many requests|security purposes|over_email_send_rate_limit/i.test(m)) return '操作过于频繁，请稍后再试';
+  if (/sending.*email|smtp|email.*not authorized/i.test(m)) return '邮件发送失败，请稍后重试或联系管理员';
+  if (/signups not allowed|signup is disabled/i.test(m)) return '当前暂未开放注册，请稍后再试';
   if (/JWT|not authenticated/i.test(m)) return '登录状态已过期，请重新登录';
   if (/duplicate key/i.test(m)) return '已经提交过了';
   if (/row-level security/i.test(m)) return '没有权限执行这个操作';
@@ -238,9 +242,9 @@ export function zhError(msg = '') {
   return m || '操作失败，请重试';
 }
 
-export function toEmail(account) {
-  const a = String(account).trim();
-  return a.includes('@') ? a : a + '@example.com';
+export function normalizeEmail(value) {
+  const email = String(value ?? '').trim().toLowerCase();
+  return email.length <= 254 && /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(email) ? email : '';
 }
 
 /* ---------- 登录态 ---------- */

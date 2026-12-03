@@ -234,7 +234,7 @@ let authCb = null;
 const sessionFor = (uid) => {
   if (!uid) return null;
   const p = profiles.find(x => x.id === uid);
-  return { user: { id: uid, email: p ? p.email : uid + '@example.com' } };
+  return { user: { id: uid, email: p ? p.email : uid + '@example.com', email_confirmed_at: p?.created_at || nowIso() } };
 };
 
 /* ---------- 查询构建器 ---------- */
@@ -786,6 +786,18 @@ async function rpc(name, params) {
 }
 
 /* ---------- auth ---------- */
+const demoCodes = new Map();
+const demoPasswords = new Map();
+function issueDemoCode(type, email, data = {}) {
+  demoCodes.set(`${type}:${email}`, { ...data, until: Date.now() + 600_000 });
+  return ok();
+}
+function demoSignIn(p, event = 'SIGNED_IN') {
+  currentUserId = p.id;
+  const session = sessionFor(p.id);
+  if (authCb) authCb(event, session);
+  return { data: { user: session.user, session }, error: null };
+}
 const auth = {
   async getSession() {
     return { data: { session: sessionFor(currentUserId) } };
@@ -794,43 +806,54 @@ const auth = {
     authCb = cb;
     return { data: { subscription: { unsubscribe() {} } } };
   },
-  async signInWithPassword({ email }) {
-    const account = String(email || '').split('@')[0];
-    const p = profiles.find(x => x.email === email || x.email.split('@')[0] === account);
-    if (!p) return { data: null, error: { message: 'Invalid login credentials' } };
-    currentUserId = p.id;
-    if (authCb) authCb('SIGNED_IN', sessionFor(p.id));
-    return { data: { user: sessionFor(p.id).user, session: sessionFor(p.id) }, error: null };
+  async signInWithPassword({ email, password }) {
+    const p = profiles.find(x => x.email === email);
+    if (!p || (demoPasswords.has(email) && demoPasswords.get(email) !== password)) {
+      return fail('Invalid login credentials');
+    }
+    return demoSignIn(p);
   },
-  async signUp({ email, options }) {
-    const account = String(email || '').split('@')[0];
-    let p = profiles.find(x => x.email.split('@')[0] === account);
-    if (!p) {
+  async signUp({ email }) {
+    if (!profiles.some(x => x.email === email)) {
+      issueDemoCode('signup', email);
+    }
+    return { data: { session: null }, error: null };
+  },
+  async resend({ email, type }) {
+    const pending = demoCodes.get(`${type}:${email}`);
+    if (pending) issueDemoCode(type, email, pending);
+    return ok();
+  },
+  async verifyOtp({ email, type, token }) {
+    const key = `${type}:${email}`;
+    const pending = demoCodes.get(key);
+    if (token !== '123456' || !pending || Date.now() >= pending.until) return fail('Token has expired or is invalid');
+    demoCodes.delete(key);
+    let p = profiles.find(x => x.email === email);
+    if (!p && type === 'signup') {
       p = {
         id: 'u' + (profiles.length + 1) + Date.now().toString(36).slice(-3),
-        nickname: (options && options.data && options.data.nickname) || account,
-        email,
-        role: 'both',
-        verified: false,
-        rating: 5,
-        bio: null,
-        company: null,
-        is_admin: false,
-        banned: false,
-        created_at: new Date().toISOString()
+        nickname: '新用户', email, role: 'both',
+        verified: false, rating: 5, bio: null, company: null, is_admin: false, banned: false, created_at: nowIso()
       };
+      demoPasswords.set(email, null);
       profiles.push(p);
     }
-    currentUserId = p.id;
-    if (authCb) authCb('SIGNED_IN', sessionFor(p.id));
-    return { data: { user: sessionFor(p.id).user, session: sessionFor(p.id) }, error: null };
+    return p ? demoSignIn(p, type === 'recovery' ? 'PASSWORD_RECOVERY' : 'SIGNED_IN') : fail('Token has expired or is invalid');
   },
   async signOut() {
     currentUserId = null;
     if (authCb) authCb('SIGNED_OUT', null);
   },
-  async updateUser() { return { data: { user: null }, error: null }; },
-  async resetPasswordForEmail() { return { data: null, error: null }; }
+  async updateUser({ password }) {
+    const p = profiles.find(x => x.id === currentUserId);
+    if (p && password) demoPasswords.set(p.email, password);
+    return { data: { user: sessionFor(currentUserId)?.user || null }, error: null };
+  },
+  async resetPasswordForEmail(email) {
+    if (profiles.some(x => x.email === email)) issueDemoCode('recovery', email);
+    return ok();
+  }
 };
 
 /* ---------- storage ---------- */

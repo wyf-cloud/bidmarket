@@ -145,8 +145,8 @@ function renderSetup() {
       <p class="sub">当前是演示模式，数据只存在浏览器内存里。按下面几步接上 Supabase，就是正式环境。</p>
       <ol class="muted" style="line-height:2.1">
         <li>到 <b>supabase.com</b> 建一个免费项目（区域选 Singapore / Tokyo）</li>
-        <li>Dashboard → SQL Editor，把 <code>supabase/schema.sql</code> 整段执行</li>
-        <li>Authentication → Providers → Email，关闭 <b>Confirm email</b></li>
+        <li>Dashboard → SQL Editor，按 README 的顺序执行基础建表、招聘和邮箱注册迁移</li>
+        <li>Authentication → Providers → Email，开启 <b>Confirm email</b>，并配置 SMTP 与数字验证码模板</li>
         <li>Project Settings → API，复制 <b>Project URL</b> 和 <b>anon public key</b></li>
         <li>填进 <code>docs/assets/config.js</code>，刷新页面</li>
       </ol>
@@ -164,7 +164,7 @@ async function boot() {
 
   renderDemoBar();
 
-  // 找回密码 / 邀请链接回跳：清掉 token，落到设置页
+  // 兼容旧版重置链接的回跳。新版邮件不含登录链接。
   if (!DEMO) {
     const urlAll = location.hash + ' ' + location.search;
     if (/access_token=|type=recovery|[?&]code=/.test(urlAll)) {
@@ -175,6 +175,13 @@ async function boot() {
   const { data } = await db.auth.getSession();
   state.session = data.session;
   await loadProfile();
+  if (!DEMO && state.session && !state.profile) {
+    const { error } = await db.auth.getUser();
+    if (error && [401, 403, 404].includes(error.status)) {
+      await db.auth.signOut({ scope: 'local' });
+      state.session = null;
+    }
+  }
   await refreshUnread();
   renderHeader();
   refreshTicker();
@@ -182,7 +189,8 @@ async function boot() {
 
   db.auth.onAuthStateChange((event, session) => {
     state.session = session;
-    if (event === 'PASSWORD_RECOVERY') {
+    // 新版找回密码使用站内验证码，验证成功后由表单导航。
+    if (event === 'PASSWORD_RECOVERY' && !location.hash.startsWith('#/reset')) {
       location.hash = '#/settings';
     }
     setTimeout(async () => {

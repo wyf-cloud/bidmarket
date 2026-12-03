@@ -7,6 +7,7 @@ import {
 } from './lib.js';
 import { empty, renderHeader, openDialog, confirmDialog, refreshTicker } from './ui.js';
 import { DEFAULT_COPY } from './content.js';
+import { renderSmtpSettings } from './admin-smtp.js';
 
 const app = () => document.getElementById('app');
 
@@ -407,6 +408,10 @@ async function renderReports(body) {
    站点设置
    ============================================================ */
 async function renderSettings(body) {
+  body.innerHTML = `<div class="panel" id="smtp-panel"><h2>发件邮箱 / SMTP</h2><p class="sub">读取中…</p></div>
+    <div id="other-settings"></div>`;
+  void renderSmtpSettings(body.querySelector('#smtp-panel'));
+  body = body.querySelector('#other-settings');
   const [sRes, aRes] = await Promise.all([
     db.from('site_settings')
       .select('*')

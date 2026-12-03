@@ -1,32 +1,32 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 /**
  * 端到端冒烟测试：真实注册两个账号，把一个任务从发布走到互评
  *
+ * 显式指定测试环境的 BIDMARKET_SMOKE_URL、BIDMARKET_SMOKE_KEY 和三个测试邮箱。
  *   node tools/smoke.mjs
  *
- * 会创建：2 个测试用户（smoke...@example.com）、1 个任务、2 条报价、消息、互评。
- * 测完可以在 Supabase → Authentication → Users 里把 smoke 开头的用户删掉，
+ * 需操作员输入邮件中收到的验证码；会创建 2 个测试用户及关联业务数据。
+ * 测完可在测试项目的 Supabase → Authentication → Users 中删除这两个测试用户，
  * 相关任务/报价/消息/评价会级联删除。
  */
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { randomBytes } from 'node:crypto';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const root = join(here, '..');
-const src = readFileSync(join(root, 'docs/assets/config.js'), 'utf8');
-const URL_BASE = (src.match(/url:\s*['"]([^'"]+)['"]/) || [])[1];
-const KEY = (src.match(/anonKey:\s*['"]([^'"]+)['"]/) || [])[1];
-
-if (!URL_BASE || !KEY) {
-  console.error('config.js 里没有 URL / anonKey');
+const URL_BASE = (process.env.BIDMARKET_SMOKE_URL || '').replace(/\/+$/, '');
+const KEY = process.env.BIDMARKET_SMOKE_KEY;
+const emailA = process.env.BIDMARKET_SMOKE_EMAIL_A;
+const emailB = process.env.BIDMARKET_SMOKE_EMAIL_B;
+const adminEmail = process.env.BIDMARKET_SMOKE_ADMIN_EMAIL;
+const adminPassword = process.env.BIDMARKET_SMOKE_ADMIN_PASSWORD;
+if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(URL_BASE) || !KEY || !emailA || !emailB || !adminEmail || !adminPassword ||
+    new Set([emailA, emailB, adminEmail].map(e => e.toLowerCase())).size !== 3) {
+  console.error('请显式填写测试项目的 BIDMARKET_SMOKE_URL / KEY / EMAIL_A / EMAIL_B / ADMIN_EMAIL / ADMIN_PASSWORD，三个邮箱须不同。');
   process.exit(1);
 }
 
 const stamp = Date.now().toString(36);
-const emailA = `smoke-a-${stamp}@example.com`;
-const emailB = `smoke-b-${stamp}@example.com`;
-const PASS = 'Test123456!';
+const PASS = 'Smoke1!' + randomBytes(16).toString('hex');
+const TEMP_PASS = 'Stage1!' + randomBytes(16).toString('hex');
 
 const results = [];
 const step = (ok, name, detail = '') => {
@@ -53,41 +53,55 @@ async function call(path, { method = 'GET', token, body, prefer } = {}) {
   return { status: res.status, json };
 }
 
-async function signup(email, nickname) {
+async function signup(email) {
   const r = await call('/auth/v1/signup', {
     method: 'POST',
-    body: { email, password: PASS, data: { nickname } }
+    body: { email, password: TEMP_PASS }
   });
   return r;
 }
 
-async function login(email) {
-  const r = await call('/auth/v1/token?grant_type=password', {
-    method: 'POST',
-    body: { email, password: PASS }
+async function signupAndVerify(terminal, email, nickname) {
+  const r = await signup(email);
+  if (r.status >= 300 || r.json?.access_token || r.json?.session || !r.json?.id) {
+    throw new Error(`验证码发送未通过（HTTP ${r.status}），或项目未要求邮箱确认。`);
+  }
+  const login = await call('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password: TEMP_PASS } });
+  if (login.status < 400 || login.json?.access_token) throw new Error('未验证邮箱已能登录。');
+  const profile = await call(`/rest/v1/profiles?select=id&id=eq.${r.json.id}`);
+  if (profile.status !== 200 || !Array.isArray(profile.json) || profile.json.length) throw new Error('未验证邮箱已出现站点资料。');
+  const token = (await terminal.question(`请输入 ${email} 收到的 6 位注册验证码：`)).trim();
+  if (!/^[0-9]{6}$/.test(token)) throw new Error('验证码格式错误。');
+  const verified = await call('/auth/v1/verify', { method: 'POST', body: { email, token, type: 'signup' } });
+  if (!verified.json?.access_token || !verified.json?.user?.email_confirmed_at) throw new Error(`邮箱验证失败（HTTP ${verified.status}）。`);
+  const previous = await call('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password: TEMP_PASS } });
+  if (previous.status < 400 || previous.json?.access_token) throw new Error('验证前提供的密码在验证后被保留。');
+  const changed = await call('/auth/v1/user', { method: 'PUT', token: verified.json.access_token, body: { password: PASS } });
+  if (changed.status !== 200) throw new Error(`设置验证后密码失败（HTTP ${changed.status}）。`);
+  const profileUpdate = await call(`/rest/v1/profiles?id=eq.${verified.json.user.id}`, {
+    method: 'PATCH', token: verified.json.access_token, prefer: 'return=representation', body: { nickname }
   });
-  return r.json && r.json.access_token;
+  if (profileUpdate.json?.[0]?.nickname !== nickname) throw new Error('写入验证后昵称失败。');
+  const loginAfter = await call('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password: PASS } });
+  if (!loginAfter.json?.access_token) throw new Error('验证后设置的密码登录失败。');
+  step(true, '验证码校验、禁止验证前密码登录和设定正式密码', email);
+  return verified.json;
 }
 
 async function main() {
-  console.log('项目：' + URL_BASE + '\n');
-
-  const sa = await signup(emailA, '冒烟-需求方');
-  if (sa.status >= 300) { step(false, '注册用户 A', JSON.stringify(sa.json).slice(0, 160)); return done(); }
-  if (!sa.json.access_token) {
-    step(false, '注册用户 A', '注册成功但没有 session —— Confirm email 还开着');
-    return done();
-  }
-  step(true, '注册用户 A', emailA);
-
-  const sb = await signup(emailB, '冒烟-服务方');
-  if (sb.status >= 300) { step(false, '注册用户 B', JSON.stringify(sb.json).slice(0, 160)); return done(); }
-  step(true, '注册用户 B', emailB);
-
-  const tokenA = sa.json.access_token;
-  const tokenB = sb.json.access_token;
-  const uidA = sa.json.user.id;
-  const uidB = sb.json.user.id;
+  console.log('测试项目：' + URL_BASE + '\n');
+  const admin = await call('/auth/v1/token?grant_type=password', { method: 'POST', body: { email: adminEmail, password: adminPassword } });
+  if (!admin.json?.access_token) throw new Error(`测试管理员登录失败（HTTP ${admin.status}）。`);
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  let sa, sb;
+  try {
+    sa = await signupAndVerify(terminal, emailA, '冒烟-需求方');
+    sb = await signupAndVerify(terminal, emailB, '冒烟-服务方');
+  } finally { terminal.close(); }
+  const tokenA = sa.access_token;
+  const tokenB = sb.access_token;
+  const uidA = sa.user.id;
+  const uidB = sb.user.id;
 
   // 触发器是否建了资料行
   const pa = await call(`/rest/v1/profiles?select=id,nickname&id=eq.${uidA}`, { token: tokenA });
@@ -111,6 +125,12 @@ async function main() {
   if (task.status >= 300) { step(false, '发布任务', JSON.stringify(task.json).slice(0, 200)); return done(); }
   const taskId = task.json[0].id;
   step(true, '发布任务', taskId.slice(0, 8));
+
+  const approve = await call('/rest/v1/rpc/approve_task', {
+    method: 'POST', token: admin.json.access_token, body: { p_task: taskId }
+  });
+  if (approve.status >= 300) { step(false, '管理员审核任务', `HTTP ${approve.status}`); return done(); }
+  step(true, '管理员审核任务');
 
   // B 能看到
   const list = await call('/rest/v1/tasks?select=id&status=eq.open', { token: tokenB });
@@ -177,7 +197,7 @@ function done() {
   console.log('\n----------------------------------------');
   console.log(bad.length ? `${bad.length} 项失败，共 ${results.length} 项` : `全部通过（${results.length} 项）`);
   if (bad.length) bad.forEach(r => console.log(' - ' + r.name));
-  else console.log('\n测试数据可以保留，也可以在 Authentication → Users 删掉 smoke 开头的两个账号。');
+  else console.log('\n测试数据可以保留，也可以在 Authentication → Users 删掉本次提供的两个测试邮箱账号。');
   process.exitCode = bad.length ? 1 : 0;
 }
 
