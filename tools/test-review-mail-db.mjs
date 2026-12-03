@@ -27,8 +27,13 @@ try {
     end$$;
     create trigger stub_job_edit_guard before update on public.job_posts for each row execute function public.stub_job_edit_guard();`);
   const migration = readFileSync(new URL('../supabase/migrations/2026-12-03-review-mail.sql', import.meta.url), 'utf8');
-  await exec(migration);
-  await exec(migration);
+  const authMigration = readFileSync(new URL('../supabase/migrations/2026-12-03-signed-review-mail-dispatch.sql', import.meta.url), 'utf8');
+  for (let i = 0; i < 2; i++) { await exec(migration); await exec(authMigration); }
+  assert.equal(await scalar("select has_function_privilege('authenticated','public.review_mail_accept_dispatch(uuid)','EXECUTE')"), false);
+  await exec('set role service_role');
+  assert.equal(await scalar(`select public.review_mail_accept_dispatch('${id(99)}')`), true);
+  assert.equal(await scalar(`select public.review_mail_accept_dispatch('${id(99)}')`), false);
+  await exec('reset role');
   await exec(`insert into auth.users values
     ('${id(1)}','admin-a@example.org', now(),null),('${id(2)}','admin-b@example.org',now(),null),
     ('${id(3)}','notadmin@example.org',now(),null),('${id(4)}','unconfirmed@example.org',null,null),

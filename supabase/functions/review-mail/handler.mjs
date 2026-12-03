@@ -1,14 +1,21 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 const email = /^[a-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
 const validRecipient = value => typeof value === 'string' && value.length <= 254 && email.test(value);
 const validSender = value => validRecipient(value) && /@qq\.com$/i.test(value);
 const validPassword = value => typeof value === 'string' && /^[a-zA-Z0-9]{8,64}$/.test(value);
 
-function matches(actual, expected) {
+function verifyDispatch(headers, key) {
+  const timestamp = headers.get('x-bidmarket-dispatch-time') || '';
+  const nonce = headers.get('x-bidmarket-dispatch-id') || '';
+  const signature = headers.get('x-bidmarket-dispatch') || '';
+  if (!/^[A-Za-z0-9_-]{43,128}$/.test(key) || !/^\d{10}$/.test(timestamp) ||
+    Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 120 ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(nonce) ||
+    !/^[0-9a-f]{64}$/.test(signature)) return null;
+  const expected = createHmac('sha256', key).update(`bidmarket-review-mail:v1:${timestamp}:${nonce}`).digest('hex');
   const enc = new TextEncoder();
-  return typeof actual === 'string' && /^[A-Za-z0-9_-]{43,128}$/.test(actual) && expected.length >= 43 && actual.length === expected.length &&
-    timingSafeEqual(enc.encode(actual), enc.encode(expected));
+  return timingSafeEqual(enc.encode(signature), enc.encode(expected)) ? nonce : null;
 }
 
 export function reviewMessage(site, batch) {
@@ -51,7 +58,9 @@ export function createReviewMailHandler(env, { sendMail, request = fetch }) {
     if (req.method !== 'POST' && req.method !== 'GET') return json(405, { error: 'method_denied' });
     if (!projectUrl || !anon || !service || !siteUrl) return json(503, { error: 'not_deployed' });
     try {
-      if (!origin && req.method === 'POST' && matches(req.headers.get('x-bidmarket-dispatch'), secret)) {
+      const nonce = !origin && req.method === 'POST' && verifyDispatch(req.headers, secret);
+      if (nonce) {
+        if (await rpc('review_mail_accept_dispatch', { p_nonce: nonce }) !== true) return json(409, { error: 'dispatch_replayed' });
         const settings = await rpc('review_mail_settings');
         if (!ready(settings)) return json(200, { configured: false });
         const { token, batches } = await rpc('review_mail_claim');

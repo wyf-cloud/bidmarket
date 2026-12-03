@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHmac } from 'node:crypto';
 import { createReviewMailHandler, reviewMessage } from '../supabase/functions/review-mail/handler.mjs';
 
 const site = 'https://test.example/bid/';
@@ -7,7 +8,7 @@ const env = { SUPABASE_URL: 'https://db.example', SUPABASE_SERVICE_ROLE_KEY: 'se
   REVIEW_MAIL_DISPATCH_KEY: 'a'.repeat(43), REVIEW_MAIL_SITE_URL: site, REVIEW_MAIL_DEFAULT_SENDER: 'sender@qq.com' };
 const fixtureSettings = { sender: 'sender@qq.com', password: 'fixturecode123' };
 function setup(patch = {}) {
-  const calls = [], mails = [];
+  const calls = [], mails = [], nonces = new Set();
   const mock = { active: true, mailError: false, settings: fixtureSettings, loggedIn: true, confirmed: true, slot: true, ...patch };
   const handler = createReviewMailHandler(env, {
     sendMail: async (...args) => { mails.push(args); if (mock.mailError || args[1] === 'failed@example.com') throw new Error('private credentials'); },
@@ -16,6 +17,11 @@ function setup(patch = {}) {
       calls.push({ name, headers: args.headers, body: args.body && JSON.parse(args.body) });
       if (name === 'user') return Response.json({ email: 'admin@example.com', email_confirmed_at: mock.confirmed ? 'date' : null }, { status: mock.loggedIn ? 200 : 401 });
       if (name === 'can_manage_auth_smtp') return Response.json(mock.active);
+      if (name === 'review_mail_accept_dispatch') {
+        const nonce = calls.at(-1).body.p_nonce, first = !nonces.has(nonce);
+        nonces.add(nonce);
+        return Response.json(first);
+      }
       if (name === 'review_mail_settings') return Response.json(mock.settings);
       if (name === 'review_mail_reserve_setup') return Response.json(mock.slot);
       if (name === 'review_mail_claim') return Response.json({ token: 'lease', batches: [
@@ -27,7 +33,7 @@ function setup(patch = {}) {
   });
   const invoke = ({ method = 'GET', body, dispatch, origin = dispatch ? '' : new URL(site).origin, user = !dispatch } = {}) =>
     handler(new Request('https://db.example/functions/v1/review-mail', { method, body: body && JSON.stringify(body), headers: {
-      ...(user && { authorization: 'Bearer session' }), ...(origin && { origin }), ...(dispatch && { 'x-bidmarket-dispatch': dispatch }),
+      ...(user && { authorization: 'Bearer session' }), ...(origin && { origin }), ...dispatch,
     } }));
   return { invoke, calls, mails };
 }
@@ -66,17 +72,27 @@ test('invalid, rate-limited or failing setup never overwrites saved settings', a
   assert.deepEqual(await res.json(), { error: 'smtp_failed' });
   assert.equal(calls.some(c => c.name === 'review_mail_save_settings'), false);
 });
-test('a separate dispatch key is required; unconfigured SMTP leaves queued notices alone', async () => {
+const sign = (key = env.REVIEW_MAIL_DISPATCH_KEY, time = Math.floor(Date.now() / 1000)) => {
+  const nonce = '00000000-0000-4000-a000-000000000001';
+  return { 'x-bidmarket-dispatch': createHmac('sha256', key).update(`bidmarket-review-mail:v1:${time}:${nonce}`).digest('hex'),
+    'x-bidmarket-dispatch-id': nonce, 'x-bidmarket-dispatch-time': String(time) };
+};
+test('dispatch requires a fresh non-replayed signature; unconfigured SMTP leaves queued notices alone', async () => {
   const { invoke, calls } = setup({ settings: null });
-  assert.equal((await invoke({ method: 'POST', dispatch: 'b'.repeat(43) })).status, 401);
-  assert.equal((await invoke({ method: 'POST', dispatch: env.REVIEW_MAIL_DISPATCH_KEY, origin: new URL(site).origin })).status, 401);
-  const res = await invoke({ method: 'POST', dispatch: env.REVIEW_MAIL_DISPATCH_KEY });
+  assert.equal((await invoke({ method: 'POST', dispatch: { 'x-bidmarket-dispatch': env.REVIEW_MAIL_DISPATCH_KEY } })).status, 401);
+  assert.equal((await invoke({ method: 'POST', dispatch: sign('b'.repeat(43)) })).status, 401);
+  assert.equal((await invoke({ method: 'POST', dispatch: sign(undefined, Math.floor(Date.now() / 1000) - 121) })).status, 401);
+  assert.equal((await invoke({ method: 'POST', dispatch: sign(), origin: new URL(site).origin })).status, 401);
+  const signed = sign();
+  const res = await invoke({ method: 'POST', dispatch: signed });
   assert.deepEqual(await res.json(), { configured: false });
-  assert.deepEqual(calls.map(c => c.name), ['review_mail_settings']);
+  const replay = await invoke({ method: 'POST', dispatch: signed });
+  assert.equal(replay.status, 409);
+  assert.deepEqual(calls.map(c => c.name), ['review_mail_accept_dispatch', 'review_mail_settings', 'review_mail_accept_dispatch']);
 });
 test('dispatch settles each recipient independently and retries a rejected SMTP delivery', async () => {
   const { invoke, calls, mails } = setup();
-  const res = await invoke({ method: 'POST', dispatch: env.REVIEW_MAIL_DISPATCH_KEY });
+  const res = await invoke({ method: 'POST', dispatch: sign() });
   assert.deepEqual(await res.json(), { configured: true, sent: 1, retried: 1 });
   assert.deepEqual(calls.filter(c => c.name === 'review_mail_finish').map(c => c.body), [
     { p_token: 'lease', p_recipient: 'a1', p_sent: true }, { p_token: 'lease', p_recipient: 'a2', p_sent: false },
