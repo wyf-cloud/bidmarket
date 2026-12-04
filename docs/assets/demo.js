@@ -12,30 +12,36 @@ const minsAgo = (n) => new Date(Date.now() - n * MIN).toISOString();
 /* ---------- 种子数据 ---------- */
 const profiles = [
   {
-    id: 'u1', nickname: '张工', email: 'zhang@example.com', role: 'client',
+    id: 'u1', nickname: '张工', role: 'client',
     verified: true, rating: 4.8, bio: '市政与房建项目，常年需要标书外包。',
     company: '宏远建设有限公司',
     is_admin: true, banned: false, created_at: minsAgo(60 * 24 * 40)
   },
   {
-    id: 'u2', nickname: '李工', email: 'li@example.com', role: 'provider',
+    id: 'u2', nickname: '李工', role: 'provider',
     verified: true, rating: 4.9, bio: '8 年标书编制，擅长工程类商务标、技术标。',
     company: null,
     is_admin: false, banned: false, created_at: minsAgo(60 * 24 * 30)
   },
   {
-    id: 'u3', nickname: '王工', email: 'wang@example.com', role: 'provider',
+    id: 'u3', nickname: '王工', role: 'provider',
     verified: false, rating: 4.5, bio: '货物类、服务类标书，电子标上传。',
     company: null,
     is_admin: false, banned: false, created_at: minsAgo(60 * 24 * 12)
   },
   {
-    id: 'u4', nickname: '陈经理', email: 'chen@example.com', role: 'client',
+    id: 'u4', nickname: '陈经理', role: 'client',
     verified: true, rating: 4.7, bio: '中联工程咨询，常年招造价与标书人员。',
     company: '中联工程咨询',
     is_admin: false, banned: false, created_at: minsAgo(60 * 24 * 20)
   }
 ];
+
+const authEmails = new Map([
+  ['u1', 'zhang@example.com'], ['u2', 'li@example.com'],
+  ['u3', 'wang@example.com'], ['u4', 'chen@example.com']
+]);
+const profileByEmail = email => profiles.find(p => authEmails.get(p.id) === email);
 
 const contacts = [
   { user_id: 'u1', phone: '138****0001', wechat: 'zhang_bid' },
@@ -234,7 +240,7 @@ let authCb = null;
 const sessionFor = (uid) => {
   if (!uid) return null;
   const p = profiles.find(x => x.id === uid);
-  return { user: { id: uid, email: p ? p.email : uid + '@example.com', email_confirmed_at: p?.created_at || nowIso() } };
+  return { user: { id: uid, email: authEmails.get(uid) || uid + '@example.com', email_confirmed_at: p?.created_at || nowIso() } };
 };
 
 /* ---------- 查询构建器 ---------- */
@@ -548,6 +554,17 @@ function ok() { return { data: null, error: null }; }
 function fail(msg) { return { data: null, error: { message: msg } }; }
 
 async function rpc(name, params) {
+  if (name === 'admin_list_users') {
+    const me = meProfile();
+    if (!me.is_admin || me.banned) return fail('仅未被封禁的管理员可查看用户列表');
+    return { data: [...profiles].sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id))
+      .slice(0, 300).map(({ id, nickname, company, rating, verified, is_admin, banned, created_at }) => {
+        const contact = contacts.find(c => c.user_id === id);
+        return { id, nickname, email: authEmails.get(id) || null, company, phone: contact?.phone || null,
+          wechat: contact?.wechat || null, rating, verified, is_admin, banned, created_at };
+      }), error: null };
+  }
+
   if (name === 'approve_task') {
     const task = findTask(params.p_task);
     if (!task) return fail('任务不存在');
@@ -807,14 +824,14 @@ const auth = {
     return { data: { subscription: { unsubscribe() {} } } };
   },
   async signInWithPassword({ email, password }) {
-    const p = profiles.find(x => x.email === email);
+    const p = profileByEmail(email);
     if (!p || (demoPasswords.has(email) && demoPasswords.get(email) !== password)) {
       return fail('Invalid login credentials');
     }
     return demoSignIn(p);
   },
   async signUp({ email }) {
-    if (!profiles.some(x => x.email === email)) {
+    if (!profileByEmail(email)) {
       issueDemoCode('signup', email);
     }
     return { data: { session: null }, error: null };
@@ -829,13 +846,14 @@ const auth = {
     const pending = demoCodes.get(key);
     if (token !== '123456' || !pending || Date.now() >= pending.until) return fail('Token has expired or is invalid');
     demoCodes.delete(key);
-    let p = profiles.find(x => x.email === email);
+    let p = profileByEmail(email);
     if (!p && type === 'signup') {
       p = {
         id: 'u' + (profiles.length + 1) + Date.now().toString(36).slice(-3),
-        nickname: '新用户', email, role: 'both',
+        nickname: '新用户', role: 'both',
         verified: false, rating: 5, bio: null, company: null, is_admin: false, banned: false, created_at: nowIso()
       };
+      authEmails.set(p.id, email);
       demoPasswords.set(email, null);
       profiles.push(p);
     }
@@ -846,12 +864,12 @@ const auth = {
     if (authCb) authCb('SIGNED_OUT', null);
   },
   async updateUser({ password }) {
-    const p = profiles.find(x => x.id === currentUserId);
-    if (p && password) demoPasswords.set(p.email, password);
+    const email = authEmails.get(currentUserId);
+    if (email && password) demoPasswords.set(email, password);
     return { data: { user: sessionFor(currentUserId)?.user || null }, error: null };
   },
   async resetPasswordForEmail(email) {
-    if (profiles.some(x => x.email === email)) issueDemoCode('recovery', email);
+    if (profileByEmail(email)) issueDemoCode('recovery', email);
     return ok();
   }
 };

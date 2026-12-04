@@ -279,33 +279,37 @@ async function renderOverview(body) {
 }
 
 async function renderUsers(body) {
-  const { data, error } = await db.from('profiles')
-    .select('*, contacts:profile_contacts(phone, wechat)')
-    .order('created_at', { ascending: false }).limit(300);
-  if (error) { body.innerHTML = empty(zhError(error.message)); return; }
+  const { data, error } = await db.rpc('admin_list_users');
+  if (error) {
+    body.innerHTML = empty(error.code === 'PGRST202' ? '用户列表服务尚未更新，请先应用管理后台邮箱迁移。' : zhError(error.message));
+    return;
+  }
   const users = data || [];
 
   body.innerHTML = `<div class="panel">
-    <h2>用户（${users.length}）</h2>
-    <table class="admin-table">
-      <thead><tr><th>昵称</th><th>评分</th><th>状态</th><th>注册时间</th><th>操作</th></tr></thead>
-      <tbody>${users.map(u => `<tr>
-        <td>${esc(u.nickname)}${u.is_admin ? ' <span class="chip">管理员</span>' : ''}
-          ${u.company ? `<div class="muted small">${esc(u.company)}</div>` : ''}
-          ${u.contacts && (u.contacts.wechat || u.contacts.phone)
-            ? `<div class="muted small">${esc(u.contacts.wechat || '')}${u.contacts.wechat && u.contacts.phone ? ' · ' : ''}${esc(u.contacts.phone || '')}</div>`
-            : ''}</td>
-        <td>${Number(u.rating || 0).toFixed(1)}</td>
-        <td>${u.banned ? '<span class="chip danger">封禁</span>' : (u.verified ? '已认证' : '<span class="muted">未认证</span>')}</td>
-        <td class="muted small">${dateText(u.created_at)}</td>
-        <td class="row-actions">
-          <button class="btn btn-ghost btn-sm" data-verify="${esc(u.id)}" data-cur="${u.verified}">
-            ${u.verified ? '取消认证' : '认证'}</button>
-          <button class="btn btn-ghost btn-sm" data-ban="${esc(u.id)}" data-cur="${u.banned}">
-            ${u.banned ? '解封' : '封禁'}</button>
-        </td>
-      </tr>`).join('')}</tbody>
-    </table>
+    <h2 id="admin-users-title">用户（${users.length}）</h2>
+    <div class="admin-users-scroll" role="region" aria-labelledby="admin-users-title" tabindex="0">
+      <table class="admin-table admin-users-table">
+        <thead><tr><th>昵称</th><th>注册邮箱</th><th>评分</th><th>状态</th><th>注册时间</th><th>操作</th></tr></thead>
+        <tbody>${users.map(u => `<tr>
+          <td>${esc(u.nickname)}${u.is_admin ? ' <span class="chip">管理员</span>' : ''}
+            ${u.company ? `<div class="muted small">${esc(u.company)}</div>` : ''}
+            ${u.wechat || u.phone
+              ? `<div class="muted small">${esc(u.wechat || '')}${u.wechat && u.phone ? ' · ' : ''}${esc(u.phone || '')}</div>`
+              : ''}</td>
+          <td class="admin-user-email">${u.email ? esc(u.email) : '<span class="muted">未登记</span>'}</td>
+          <td>${Number(u.rating || 0).toFixed(1)}</td>
+          <td>${u.banned ? '<span class="chip danger">封禁</span>' : (u.verified ? '已认证' : '<span class="muted">未认证</span>')}</td>
+          <td class="muted small">${dateText(u.created_at)}</td>
+          <td class="row-actions">
+            <button class="btn btn-ghost btn-sm" data-verify="${esc(u.id)}" data-cur="${u.verified}">
+              ${u.verified ? '取消认证' : '认证'}</button>
+            <button class="btn btn-ghost btn-sm" data-ban="${esc(u.id)}" data-cur="${u.banned}">
+              ${u.banned ? '解封' : '封禁'}</button>
+          </td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>
   </div>`;
 
   body.querySelectorAll('[data-verify]').forEach(btn => {

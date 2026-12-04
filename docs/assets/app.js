@@ -145,7 +145,7 @@ function renderSetup() {
       <p class="sub">当前是演示模式，数据只存在浏览器内存里。按下面几步接上 Supabase，就是正式环境。</p>
       <ol class="muted" style="line-height:2.1">
         <li>到 <b>supabase.com</b> 建一个免费项目（区域选 Singapore / Tokyo）</li>
-        <li>Dashboard → SQL Editor，按 README 的顺序执行基础建表、招聘和邮箱注册迁移</li>
+        <li>Dashboard → SQL Editor，按 README 的顺序执行基础建表、招聘、邮箱注册和后台用户邮箱迁移</li>
         <li>Authentication → Providers → Email，开启 <b>Confirm email</b>，并配置 SMTP 与数字验证码模板</li>
         <li>Project Settings → API，复制 <b>Project URL</b> 和 <b>anon public key</b></li>
         <li>填进 <code>docs/assets/config.js</code>，刷新页面</li>

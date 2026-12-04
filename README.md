@@ -77,7 +77,7 @@ bidmarket/
 
 ## 上线与账号切换
 
-- **全新站点**：按顺序执行 `supabase/schema.sql`、`supabase/migrations/2026-11-27-recruit.sql`、`supabase/migrations/2026-12-03-email-registration.sql`。在 `docs/assets/config.js` 填入项目 URL 和公开 anon key。配置 SMTP、验证码模板及 Edge Function 后，部署网站（GitHub Pages：`main` / `/docs`）。
+- **全新站点**：按顺序执行 `supabase/schema.sql`、`supabase/migrations/2026-11-27-recruit.sql`、`supabase/migrations/2026-12-03-email-registration.sql`、`supabase/migrations/2026-12-04-admin-user-emails.sql`。在 `docs/assets/config.js` 填入项目 URL 和公开 anon key。配置 SMTP、验证码模板及 Edge Function 后，部署网站（GitHub Pages：`main` / `/docs`）。
 - **已有站点**：按 [邮箱注册上线与旧账号清理手册](supabase/maintenance/email-registration-rollout.md) 切换。旧账号清理是独立的维护操作，不会随迁移或发版运行。先预演、备份并核对关联数据，再决定是否提交清理。
 - 必须开启 **Confirm email**，并使用只展示验证码、不含登录链接的邮件模板。切换时用 `tools/configure-email-auth.mjs` 核对实际 Auth 配置，单改页面不等于生效。
 
@@ -117,6 +117,8 @@ git -c http.proxy= -c https.proxy= -c http.sslBackend=openssl push -u origin mai
 站点上线后，指定的管理员须先通过新流程完成邮箱验证。由 Supabase 项目管理员按[手册中的 SQL](supabase/maintenance/email-registration-rollout.md#恢复管理员并验收)为该邮箱新建的账号授予权限；站点不自动给首位用户授予管理员权限。
 
 后台修改 SMTP 只会保存配置，不代表邮件投递成功。端口支持 465（TLS）和 587（STARTTLS）；主机名来自服务端允许列表，授权码保存后不回显。第一次配置可直接在 Supabase 项目后台完成。
+
+**用户注册邮箱**：「管理 → 用户」从 Auth 读取注册邮箱，仅未被封禁的管理员可查看。发布新版前，在 Supabase SQL Editor 执行 [用户邮箱迁移](supabase/migrations/2026-12-04-admin-user-emails.sql)（需已安装招聘与邮箱注册迁移），再发布 `docs/`。该迁移只新增查询函数，不改现有用户资料。
 
 ## 待审核邮件
 

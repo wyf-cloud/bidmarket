@@ -96,6 +96,14 @@ try {
   await page.getByText('密码已更新').waitFor();
   console.log('通过：注册后可用邮箱登录，找回密码需验证邮箱，验证后可设置新密码。');
 
+  assert.ok(await page.evaluate(async () => {
+    const { db } = await import('/assets/lib.js');
+    return (await db.rpc('admin_list_users')).error;
+  }));
+  await page.evaluate(() => { location.hash = '#/admin?tab=users'; });
+  await page.getByRole('heading', { name: '无权访问' }).waitFor();
+  assert.equal(await page.getByRole('columnheader', { name: '注册邮箱' }).count(), 0);
+
   const admin = await browser.newPage();
   const saves = [];
   await admin.route('**/assets/config.js', route => route.fulfill({ contentType: 'application/javascript', body: 'window.__SUPABASE__={url: location.origin, anonKey:"test-key"}' }));
@@ -135,7 +143,27 @@ try {
     }
     return route.fulfill({ json: { configured: false, sender: 'sender@qq.com', recipient: 'admin@example.org' } });
   });
-  await ready(admin, '#/admin?tab=settings');
+  await ready(admin, '#/admin?tab=users');
+  await admin.getByRole('columnheader', { name: '注册邮箱' }).waitFor();
+  const userRow = admin.getByRole('row').filter({ hasText: '王工' });
+  assert.equal(await userRow.locator('td').nth(1).textContent(), 'wang@example.com');
+  assert.ok(await userRow.getByText('wang_bid · 137****0003').isVisible());
+  await userRow.getByRole('button', { name: '认证', exact: true }).click();
+  await userRow.getByRole('button', { name: '取消认证' }).waitFor();
+  await userRow.getByRole('button', { name: '封禁', exact: true }).click();
+  await admin.locator('#dialog').getByRole('button', { name: '封禁', exact: true }).click();
+  await userRow.getByRole('button', { name: '解封' }).waitFor();
+  await userRow.getByRole('button', { name: '解封' }).click();
+  await userRow.getByRole('button', { name: '封禁', exact: true }).waitFor();
+  await admin.setViewportSize({ width: 393, height: 852 });
+  assert.ok(await admin.locator('.admin-users-scroll').evaluate(el => {
+    el.scrollLeft = el.scrollWidth;
+    return el.scrollLeft > 0 && document.documentElement.scrollWidth <= innerWidth;
+  }));
+  await admin.setViewportSize({ width: 1280, height: 720 });
+  console.log('通过：管理员可见独立注册邮箱列，保留认证和封禁操作；窄屏仅表格横向滚动；普通用户无权查看。');
+
+  await admin.getByRole('button', { name: '设置', exact: true }).click();
   const password = admin.getByLabel('SMTP 授权码 / 密码');
   assert.equal(await password.inputValue(), '');
   await password.fill('Temp-smtp-credential');
